@@ -7,7 +7,7 @@
 plcox_frailty_fit(
   formula,
   data,
-  delta = 10,
+  delta = 100,
   prior_mean = NULL,
   prior_var = 100,
   a_sig = 0.01,

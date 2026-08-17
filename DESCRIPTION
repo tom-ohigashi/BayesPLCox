@@ -1,6 +1,6 @@
 Package: BayesPLCox
 Title: Bayesian Inference for Cox Models via PL and GPL Likelihoods
-Version: 0.1.0
+Version: 0.2.0
 Authors@R: c(
     person(
       "Tomohiro", "Ohigashi",
@@ -33,5 +33,7 @@ Suggests:
     ggplot2,
     bayesplot,
     patchwork,
-    coda
+    coda,
+    testthat (>= 3.0.0)
 RoxygenNote: 7.3.3
+Config/testthat/edition: 3

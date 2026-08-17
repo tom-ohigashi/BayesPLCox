@@ -17,7 +17,7 @@
 #'
 #' @keywords internal
 plcox_fixed_fit <- function(formula, data,
-                            delta = 10.0,
+                            delta = 100.0,
                             prior_mean = NULL, prior_var = 100,
                             n_iter = 2000, burn = 1000, thin = 1,
                             standardize = TRUE,
@@ -164,7 +164,7 @@ plcox_fixed_fit <- function(formula, data,
 #'
 #' @keywords internal
 plcox_frailty_fit <- function(formula, data,
-                              delta = 10.0,
+                              delta = 100.0,
                               prior_mean = NULL, prior_var = 100,
                               a_sig = 0.01, b_sig = 0.01,
                               n_iter = 2000, burn = 1000, thin = 1,
@@ -401,7 +401,8 @@ plcox_frailty_fit <- function(formula, data,
 #' @param formula A formula with a `Surv()` response. A frailty term of the form
 #'   `(1 | group)` may be included.
 #' @param data A data frame.
-#' @param delta Precision parameter for the negative-binomial approximation.
+#' @param delta Positive approximation parameter used in the PL-Cox model.
+#'   The default is 100.
 #' @param prior_mean Prior mean vector for regression coefficients.
 #' @param prior_var Prior variance for regression coefficients.
 #' @param a_sig,b_sig Hyperparameters for the frailty variance prior.
@@ -416,6 +417,17 @@ plcox_frailty_fit <- function(formula, data,
 #' @param parallel Logical; whether multiple chains should be run in parallel.
 #' @param cores Number of CPU cores used when \code{parallel = TRUE}.
 #' @param verbose Logical; print progress messages?
+#' @param intercept Logical; whether to include an intercept in the PL-Cox
+#'   working model. The default is \code{FALSE}. This argument overrides the
+#'   intercept specification in \code{formula}.
+#' @details
+#' For PL-Cox, the intercept is excluded by default because the Cox partial
+#' likelihood does not identify an intercept. Setting \code{intercept = TRUE}
+#' is retained for sensitivity analyses of the finite-\code{delta}
+#' approximation.
+#'
+#' The default value \code{delta = 100} is intended to provide stable
+#' regression inference while avoiding unnecessary computational cost.
 #'
 #' @return An object of class `"plcox"`.
 #'
@@ -429,7 +441,7 @@ plcox_frailty_fit <- function(formula, data,
 #'
 #' @export
 plcox <- function(formula, data,
-                  delta = 10.0,
+                  delta = 100.0,
                   prior_mean = NULL, prior_var = 100,
                   a_sig = 0.01, b_sig = 0.01,
                   n_iter = 2000, burn = 1000, thin = 1,
@@ -439,14 +451,45 @@ plcox <- function(formula, data,
                   seed = NULL,
                   parallel = FALSE,
                   cores = 1L,
-                  verbose = FALSE) {
-  has_frailty <- any(grepl("\\|", format(formula)))
+                  verbose = FALSE,
+                  intercept = FALSE) {
+
+  if (!is.numeric(chains) ||
+      length(chains) != 1L ||
+      is.na(chains) ||
+      !is.finite(chains) ||
+      chains < 1 ||
+      chains != floor(chains)) {
+    stop("`chains` must be a single positive integer.")
+  }
+
+  if (!is.numeric(delta) ||
+      length(delta) != 1L ||
+      is.na(delta) ||
+      !is.finite(delta) ||
+      delta <= 0) {
+    stop("`delta` must be a single positive finite numeric value.")
+  }
+
+  if (!is.logical(intercept) ||
+      length(intercept) != 1L ||
+      is.na(intercept)) {
+    stop("`intercept` must be TRUE or FALSE.")
+  }
+
+  formula_used <- if (intercept) {
+    stats::update(formula, . ~ . + 1)
+  } else {
+    stats::update(formula, . ~ . - 1)
+  }
+
+  has_frailty <- any(grepl("\\|", format(formula_used)))
 
   if (has_frailty) {
     fit_fun <- "plcox_frailty_fit"
 
     fit_args <- list(
-      formula = formula,
+      formula = formula_used,
       data = data,
       delta = delta,
       prior_mean = prior_mean,
@@ -473,7 +516,7 @@ plcox <- function(formula, data,
     fit_fun <- "plcox_fixed_fit"
 
     fit_args <- list(
-      formula = formula,
+      formula = formula_used,
       data = data,
       delta = delta,
       prior_mean = prior_mean,
@@ -504,7 +547,15 @@ plcox <- function(formula, data,
   res$method <- "PL-Cox"
   res$has_frailty <- has_frailty
   res$call <- match.call()
-  res$formula <- formula
+
+  # Formula actually used for fitting
+  res$formula <- formula_used
+
+  # Original user-supplied formula
+  res$input_formula <- formula
+
+  res$intercept <- intercept
+  res$delta <- delta
   res$n_iter <- n_iter
   res$burn <- burn
   res$thin <- thin
@@ -514,4 +565,3 @@ plcox <- function(formula, data,
 
   return(res)
 }
-

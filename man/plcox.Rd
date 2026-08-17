@@ -7,7 +7,7 @@
 plcox(
   formula,
   data,
-  delta = 10,
+  delta = 100,
   prior_mean = NULL,
   prior_var = 100,
   a_sig = 0.01,
@@ -21,7 +21,8 @@ plcox(
   seed = NULL,
   parallel = FALSE,
   cores = 1L,
-  verbose = FALSE
+  verbose = FALSE,
+  intercept = FALSE
 )
 }
 \arguments{
@@ -30,7 +31,8 @@ plcox(
 
 \item{data}{A data frame.}
 
-\item{delta}{Precision parameter for the negative-binomial approximation.}
+\item{delta}{Positive approximation parameter used in the PL-Cox model.
+The default is 100.}
 
 \item{prior_mean}{Prior mean vector for regression coefficients.}
 
@@ -58,6 +60,10 @@ a list of chain-specific initial-value lists may be supplied.}
 \item{cores}{Number of CPU cores used when \code{parallel = TRUE}.}
 
 \item{verbose}{Logical; print progress messages?}
+
+\item{intercept}{Logical; whether to include an intercept in the PL-Cox
+working model. The default is \code{FALSE}. This argument overrides the
+intercept specification in \code{formula}.}
 }
 \value{
 An object of class \code{"plcox"}.
@@ -66,6 +72,15 @@ An object of class \code{"plcox"}.
 Fits a Bayesian Cox regression model based on the PL-Cox likelihood using
 Gibbs sampling. The acronym "PL" reflects both the Cox partial likelihood
 and the Plackett-Luce model for rank-ordered data.
+}
+\details{
+For PL-Cox, the intercept is excluded by default because the Cox partial
+likelihood does not identify an intercept. Setting \code{intercept = TRUE}
+is retained for sensitivity analyses of the finite-\code{delta}
+approximation.
+
+The default value \code{delta = 100} is intended to provide stable
+regression inference while avoiding unnecessary computational cost.
 }
 \examples{
 \dontrun{
