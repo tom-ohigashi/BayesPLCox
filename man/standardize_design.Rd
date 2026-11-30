@@ -4,12 +4,17 @@
 \alias{standardize_design}
 \title{Standardize a Design Matrix}
 \usage{
-standardize_design(X, standardize = FALSE)
+standardize_design(X, standardize = FALSE, center = NULL)
 }
 \arguments{
 \item{X}{A numeric design matrix.}
 
 \item{standardize}{Logical; whether to standardize the covariates.}
+
+\item{center}{Logical or \code{NULL}; whether to center the
+non-intercept covariates before scaling. If \code{NULL}, covariates
+are centered when an intercept is present and are not centered
+otherwise.}
 }
 \value{
 A list containing:
@@ -24,21 +29,23 @@ A list containing:
 }
 }
 \description{
-Standardizes the non-intercept columns of a design matrix.
+Standardizes the non-intercept columns of a design matrix by optional
+centering and scaling.
 }
 \details{
 If an intercept is present, covariates are centered and scaled.
 If no intercept is present, covariates are scaled without centering
 so that the no-intercept model specification is preserved.
 
-When an intercept is included, each covariate is transformed as
+When \code{center = TRUE}, each non-intercept covariate is transformed as
 \deqn{
 x_j^\ast = \frac{x_j - \bar{x}_j}{s_j}.
 }
-When no intercept is included, centering would introduce a constant
-shift in the linear predictor. Therefore, only scaling is performed:
+When \code{center = FALSE}, only scaling is performed:
 \deqn{
 x_j^\ast = \frac{x_j}{s_j}.
 }
+If \code{center = NULL}, centering is performed when an intercept is
+present and omitted otherwise.
 }
 \keyword{internal}

@@ -1,7 +1,8 @@
 
 #' Standardize a Design Matrix
 #'
-#' Standardizes the non-intercept columns of a design matrix.
+#' Standardizes the non-intercept columns of a design matrix by optional
+#' centering and scaling.
 #'
 #' If an intercept is present, covariates are centered and scaled.
 #' If no intercept is present, covariates are scaled without centering
@@ -9,6 +10,10 @@
 #'
 #' @param X A numeric design matrix.
 #' @param standardize Logical; whether to standardize the covariates.
+#' @param center Logical or \code{NULL}; whether to center the
+#'   non-intercept covariates before scaling. If \code{NULL}, covariates
+#'   are centered when an intercept is present and are not centered
+#'   otherwise.
 #'
 #' @return A list containing:
 #' \itemize{
@@ -22,18 +27,21 @@
 #' }
 #'
 #' @details
-#' When an intercept is included, each covariate is transformed as
+#' When \code{center = TRUE}, each non-intercept covariate is transformed as
 #' \deqn{
 #' x_j^\ast = \frac{x_j - \bar{x}_j}{s_j}.
 #' }
-#' When no intercept is included, centering would introduce a constant
-#' shift in the linear predictor. Therefore, only scaling is performed:
+#' When \code{center = FALSE}, only scaling is performed:
 #' \deqn{
 #' x_j^\ast = \frac{x_j}{s_j}.
 #' }
+#' If \code{center = NULL}, centering is performed when an intercept is
+#' present and omitted otherwise.
 #'
 #' @keywords internal
-standardize_design <- function(X, standardize = FALSE) {
+standardize_design <- function(X,
+                               standardize = FALSE,
+                               center = NULL) {
 
   has_intercept <- "(Intercept)" %in% colnames(X)
 
@@ -45,9 +53,19 @@ standardize_design <- function(X, standardize = FALSE) {
 
   coef_idx <- which(colnames(X) != "(Intercept)")
 
-  # Standardization is actually performed only when requested
-  # and at least one non-intercept covariate exists.
   standardized <- isTRUE(standardize) && length(coef_idx) > 0L
+
+  # Default behavior retained for backward compatibility:
+  # center when an intercept is present, otherwise do not center.
+  if (is.null(center)) {
+    center <- has_intercept
+  }
+
+  if (!is.logical(center) ||
+      length(center) != 1L ||
+      is.na(center)) {
+    stop("`center` must be TRUE, FALSE, or NULL.")
+  }
 
   out <- list(
     X = X,
@@ -65,19 +83,16 @@ standardize_design <- function(X, standardize = FALSE) {
 
   Xc <- X
 
-  # Scaling factors
   x_scale <- apply(
     Xc[, coef_idx, drop = FALSE],
     2,
     stats::sd
   )
 
-  # Avoid division by zero or non-finite scaling factors
   x_scale[!is.finite(x_scale) | x_scale == 0] <- 1
 
-  if (has_intercept) {
+  if (center) {
 
-    # Center and scale when an intercept is present
     x_center <- colMeans(
       Xc[, coef_idx, drop = FALSE]
     )
@@ -89,26 +104,19 @@ standardize_design <- function(X, standardize = FALSE) {
       "-"
     )
 
-    Xc[, coef_idx] <- sweep(
-      Xc[, coef_idx, drop = FALSE],
-      2,
-      x_scale,
-      "/"
-    )
-
   } else {
 
-    # Scale only when there is no intercept
     x_center <- rep(0, length(coef_idx))
     names(x_center) <- colnames(Xc)[coef_idx]
-
-    Xc[, coef_idx] <- sweep(
-      Xc[, coef_idx, drop = FALSE],
-      2,
-      x_scale,
-      "/"
-    )
   }
+
+  # Scaling is performed after optional centering
+  Xc[, coef_idx] <- sweep(
+    Xc[, coef_idx, drop = FALSE],
+    2,
+    x_scale,
+    "/"
+  )
 
   out$X <- Xc
   out$x_center <- x_center
@@ -144,8 +152,6 @@ standardize_design <- function(X, standardize = FALSE) {
 #' -
 #' \sum_j \bar{x}_j \beta_j.
 #' }
-#' If no intercept is present, only the scaling transformation is
-#' required because the covariates were not centered.
 #'
 #' @keywords internal
 backtransform_beta <- function(beta_draws, standardization) {
@@ -214,8 +220,6 @@ backtransform_beta <- function(beta_draws, standardization) {
 #' +
 #' \sum_j \bar{x}_j \beta_j.
 #' }
-#' If no intercept is present, only the scaling transformation is
-#' required because the covariates are not centered.
 #'
 #' @keywords internal
 transform_initial_beta <- function(beta, standardization) {

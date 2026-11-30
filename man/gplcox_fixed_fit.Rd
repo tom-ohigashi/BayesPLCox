@@ -14,7 +14,10 @@ gplcox_fixed_fit(
   thin = 1,
   standardize = TRUE,
   init = NULL,
-  verbose = FALSE
+  verbose = FALSE,
+  pg_normal_threshold = 100,
+  pg_sampler = "hybrid",
+  pg_rpg_threshold = 13
 )
 }
 \arguments{
@@ -34,7 +37,23 @@ gplcox_fixed_fit(
 
 \item{standardize}{Logical; standardize covariates except the intercept.}
 
-\item{verbose}{Logical; print progress messages?}
+\item{init}{Optional initial values for the MCMC sampler.}
+
+\item{verbose}{Logical; display a progress bar (requires progress)?}
+
+\item{pg_normal_threshold}{Shapes greater than this value use the
+moment-matched Gaussian approximation. Default 100 for GPL-Cox; use
+\code{Inf} to disable this Gaussian approximation.}
+
+\item{pg_sampler}{GPL-Cox PG generation method. \code{"hybrid"} (default)
+uses pgdraw for small shapes, BayesLogit for intermediate shapes, and a
+Gaussian approximation for shapes above \code{pg_normal_threshold}.
+\code{"legacy"} reproduces the 0.4.1 generator selection and RNG call order
+(pgdraw up to \code{pg_normal_threshold}, Gaussian approximation above).}
+
+\item{pg_rpg_threshold}{For \code{pg_sampler="hybrid"}, shapes up to and including
+this value use pgdraw; larger positive shapes up to
+\code{pg_normal_threshold} use BayesLogit. Default 13; finite non-negative.}
 }
 \value{
 A list containing posterior samples and supporting information.

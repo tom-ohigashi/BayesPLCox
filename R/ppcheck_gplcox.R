@@ -31,12 +31,21 @@ pp_check_tie.gplcox <- function(object,
     stop("object must be of class 'gplcox'.")
   }
 
-  needed <- c("beta", "X", "R_sets", "d_obs")
+  needed <- c("beta", "X", "d_obs")
   miss <- needed[!needed %in% names(object)]
   if (length(miss) > 0) {
     stop("The object does not contain required components: ",
          paste(miss, collapse = ", "),
          ". Refit the model with stored GPL risk-set information.")
+  }
+
+  has_compact_risk <- !is.null(object$risk_start)
+  has_legacy_risk <- !is.null(object$R_sets)
+  if (!has_compact_risk && !has_legacy_risk) {
+    stop(
+      "The object does not contain GPL risk-set information. ",
+      "Refit the model with the current BayesPLCox version."
+    )
   }
 
   if (!is.null(seed)) {
@@ -53,7 +62,7 @@ pp_check_tie.gplcox <- function(object,
     idx_draw <- sort(sample.int(n_save, ndraw))
   }
 
-  R <- length(object$R_sets)
+  R <- if (has_compact_risk) length(object$risk_start) else length(object$R_sets)
   d_rep <- matrix(NA_integer_, nrow = length(idx_draw), ncol = R)
 
   has_frailty <- isTRUE(object$has_frailty) && !is.null(object$u)
@@ -63,7 +72,25 @@ pp_check_tie.gplcox <- function(object,
 
     beta_m <- beta_draws[s, ]
 
-    if (has_frailty) {
+    if (has_compact_risk) {
+      if (has_frailty) {
+        u_m <- object$u[s, ]
+        d_rep[m, ] <- .sim_tie_block_size_once_cumulative(
+          beta = beta_m,
+          X = object$X,
+          risk_start = object$risk_start,
+          u = u_m,
+          group_id_ord = object$group_id_ord
+        )
+      } else {
+        d_rep[m, ] <- .sim_tie_block_size_once_cumulative(
+          beta = beta_m,
+          X = object$X,
+          risk_start = object$risk_start
+        )
+      }
+    } else if (has_frailty) {
+      # Backward compatibility for fitted objects created by BayesPLCox <= 0.2.0.
       u_m <- object$u[s, ]
       d_rep[m, ] <- .sim_tie_block_size_once(
         beta = beta_m,

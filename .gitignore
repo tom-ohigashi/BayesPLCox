@@ -5,3 +5,6 @@
 *.Rproj
 .positai
 dev-tests/
+/*.Rcheck/
+/*.tar.gz
+.claude/

@@ -20,7 +20,10 @@ gplcox(
   seed = NULL,
   parallel = FALSE,
   cores = 1L,
-  verbose = FALSE
+  verbose = FALSE,
+  pg_normal_threshold = 100,
+  pg_sampler = "hybrid",
+  pg_rpg_threshold = 13
 )
 }
 \arguments{
@@ -54,7 +57,21 @@ a list of chain-specific initial-value lists may be supplied.}
 
 \item{cores}{Number of CPU cores used when \code{parallel = TRUE}.}
 
-\item{verbose}{Logical; print progress messages?}
+\item{verbose}{Logical; display a progress bar (requires progress)?}
+
+\item{pg_normal_threshold}{Shapes greater than this value use the
+moment-matched Gaussian approximation. Default 100 for GPL-Cox; use
+\code{Inf} to disable this Gaussian approximation.}
+
+\item{pg_sampler}{GPL-Cox PG generation method. \code{"hybrid"} (default)
+uses pgdraw for small shapes, BayesLogit for intermediate shapes, and a
+Gaussian approximation for shapes above \code{pg_normal_threshold}.
+\code{"legacy"} reproduces the 0.4.1 generator selection and RNG call order
+(pgdraw up to \code{pg_normal_threshold}, Gaussian approximation above).}
+
+\item{pg_rpg_threshold}{For \code{pg_sampler="hybrid"}, shapes up to and including
+this value use pgdraw; larger positive shapes up to
+\code{pg_normal_threshold} use BayesLogit. Default 13; finite non-negative.}
 }
 \value{
 An object of class \code{"gplcox"}.

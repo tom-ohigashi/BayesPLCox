@@ -47,6 +47,109 @@ build_pl_from_surv <- function(time, status) {
   ))
 }
 
+# Internal cumulative-risk-set bookkeeping for PL-Cox fitting.
+#
+# For right-censored Surv(time, status) data, each risk set is a suffix after
+# sorting subjects by observed time.  The returned indices allow exact risk-set
+# denominators to be computed by a reverse cumulative sum and zeta_i values by
+# an ordinary cumulative sum, without constructing explicit risk-set lists.
+.build_pl_cumulative_index <- function(time, status) {
+  if (length(time) != length(status)) {
+    stop("`time` and `status` must have the same length.")
+  }
+  if (any(!is.finite(time))) {
+    stop("All observed times must be finite.")
+  }
+
+  n <- length(time)
+  event_idx <- which(status == 1)
+  event_times <- sort(unique(time[event_idx]))
+  num_t <- length(event_times)
+
+  if (num_t > 0L) {
+    event_bin <- match(time[event_idx], event_times)
+    e_counts <- tabulate(event_bin, nbins = num_t)
+  } else {
+    e_counts <- integer(0)
+  }
+
+  # Stable ordering by observed time. Within ties, retain original row order.
+  ord_time <- order(time, seq_len(n))
+  time_ord <- time[ord_time]
+
+  # First position of each event time in the ordered observations.
+  risk_start <- if (num_t > 0L) match(event_times, time_ord) else integer(0)
+  if (anyNA(risk_start)) {
+    stop("Internal error: an event time was not found in the ordered times.")
+  }
+
+  # Number of distinct event times not exceeding each observed time.
+  event_index_i <- findInterval(time, event_times)
+
+  if (num_t > 0L) {
+    if (any(time_ord[risk_start] != event_times)) {
+      stop("Internal error in cumulative risk-set start indices.")
+    }
+
+    prev_idx <- risk_start > 1L
+    if (any(prev_idx) &&
+        any(time_ord[risk_start[prev_idx] - 1L] >= event_times[prev_idx])) {
+      stop("Internal error: risk-set start is not the first eligible position.")
+    }
+  }
+
+  list(
+    event_times = event_times,
+    e_counts = e_counts,
+    d = status,
+    ord_time = ord_time,
+    risk_start = risk_start,
+    event_index_i = event_index_i
+  )
+}
+
+
+# Internal vectorized group sum for a numeric vector.
+# Missing/unused group ids are retained as zero sums to preserve the requested
+# number and ordering of frailty levels.
+.group_rowsum_vector <- function(x, group_id, n_groups) {
+  ans <- rowsum(
+    matrix(as.numeric(x), ncol = 1L),
+    group = group_id,
+    reorder = TRUE
+  )
+
+  out <- numeric(n_groups)
+  if (nrow(ans) > 0L) {
+    idx <- as.integer(rownames(ans))
+    if (anyNA(idx) || any(idx < 1L | idx > n_groups)) {
+      stop("Internal error in vectorized group indexing.")
+    }
+    out[idx] <- as.numeric(ans[, 1L])
+  }
+  out
+}
+
+
+# Internal vectorized group sum for a numeric matrix.
+.group_rowsum_matrix <- function(X, group_id, n_groups) {
+  ans <- rowsum(
+    X,
+    group = group_id,
+    reorder = TRUE
+  )
+
+  out <- matrix(0, nrow = n_groups, ncol = ncol(X))
+  if (nrow(ans) > 0L) {
+    idx <- as.integer(rownames(ans))
+    if (anyNA(idx) || any(idx < 1L | idx > n_groups)) {
+      stop("Internal error in vectorized group indexing.")
+    }
+    out[idx, ] <- as.matrix(ans)
+  }
+  out
+}
+
 #' Construct risk-set and tied-event information for GPL-Cox
 #'
 #' Internal helper function that constructs ordered risk sets and concurrent
@@ -95,6 +198,101 @@ build_gpl_from_surv <- function(time, status, X) {
     d     = d,
     ord   = ord            # Used for reverting to original order
   )
+}
+
+
+# Internal cumulative-risk-set bookkeeping for GPL-Cox fitting.
+#
+# After sorting ordinary right-censored Surv(time, status) data by observed
+# time, each risk set is a suffix.  The returned compact indices allow exact
+# GPL risk-set probabilities and zeta_i values to be computed without
+# materializing R_sets/E_sets lists.
+.build_gpl_cumulative_index <- function(time, status, X) {
+  stopifnot(length(time) == length(status), nrow(X) == length(time))
+
+  n <- length(time)
+  ord <- order(time, decreasing = FALSE)
+  time_ord <- time[ord]
+  status_ord <- status[ord]
+  X_ord <- X[ord, , drop = FALSE]
+
+  event_times <- sort(unique(time_ord[status_ord == 1]))
+  n_event_times <- length(event_times)
+
+  risk_start <- if (n_event_times > 0L) {
+    match(event_times, time_ord)
+  } else {
+    integer(0)
+  }
+
+  if (anyNA(risk_start)) {
+    stop("Internal error: an event time was not found in the ordered times.")
+  }
+
+  event_index_i <- findInterval(time_ord, event_times)
+  d <- as.integer(status_ord)
+
+  if (n_event_times > 0L) {
+    event_bin <- match(time_ord[status_ord == 1], event_times)
+    event_counts <- tabulate(event_bin, nbins = n_event_times)
+  } else {
+    event_counts <- integer(0)
+  }
+
+  list(
+    time = time_ord,
+    status = status_ord,
+    X = X_ord,
+    ord = ord,
+    event_times = event_times,
+    risk_start = risk_start,
+    event_index_i = event_index_i,
+    event_counts = event_counts,
+    d = d
+  )
+}
+
+# Exact GPL risk-set event probabilities from suffix sums of log(1 - theta).
+# Using -expm1(log_prod) is stable when the event probability is small.
+.gpl_risk_prob_cumulative <- function(theta, risk_start) {
+  if (length(risk_start) == 0L) {
+    return(numeric(0))
+  }
+
+  log1m_theta <- log1p(-theta)
+  suffix_log1m <- rev(cumsum(rev(log1m_theta)))
+  log_prod <- suffix_log1m[risk_start]
+
+  p <- -expm1(log_prod)
+  pmin(pmax(p, 1e-10), 1 - 1e-10)
+}
+
+# Draw GPL geometric latent variables using compact cumulative risk-set indices.
+# Scalar draws are retained in event-time order for reproducibility.
+.sample_Z_geom_cumulative <- function(theta, risk_start) {
+  p <- .gpl_risk_prob_cumulative(theta, risk_start)
+  if (length(p) == 0L) {
+    return(integer(0))
+  }
+
+  Z <- integer(length(p))
+  for (r in seq_along(p)) {
+    Z[r] <- 1L + stats::rgeom(1L, prob = p[r])
+  }
+  Z
+}
+
+# zeta_i = sum_{r: t_r <= time_i} Z_r using cumulative event-time sums.
+.zeta_from_cumulative_Z <- function(Z, event_index_i) {
+  if (length(Z) == 0L) {
+    return(numeric(length(event_index_i)))
+  }
+
+  cum_Z <- cumsum(Z)
+  zeta <- numeric(length(event_index_i))
+  idx <- event_index_i > 0L
+  zeta[idx] <- cum_Z[event_index_i[idx]]
+  zeta
 }
 
 #' Sample latent geometric variables for GPL-Cox
@@ -167,6 +365,32 @@ accumulate_zeta_i <- function(Z, R_sets, n) {
     idx <- R_sets[[r]]
     p_r <- theta[idx]
 
+    p_r <- pmin(pmax(p_r, 1e-10), 1 - 1e-10)
+
+    w_r <- stats::rgeom(length(idx), prob = p_r) + 1L
+    out[r] <- sum(w_r == min(w_r))
+  }
+  out
+}
+
+
+# Simulate one GPL posterior-predictive tie-block replicate using compact
+# suffix risk-set indices.  This is the compact-index counterpart of
+# .sim_tie_block_size_once() and preserves support for older fitted objects.
+.sim_tie_block_size_once_cumulative <- function(beta, X, risk_start,
+                                                u = NULL,
+                                                group_id_ord = NULL) {
+  eta <- as.numeric(X %*% beta)
+  if (!is.null(u)) {
+    eta <- eta + u[group_id_ord]
+  }
+  theta <- stats::plogis(eta)
+
+  n <- length(theta)
+  out <- integer(length(risk_start))
+  for (r in seq_along(risk_start)) {
+    idx <- seq.int(risk_start[r], n)
+    p_r <- theta[idx]
     p_r <- pmin(pmax(p_r, 1e-10), 1 - 1e-10)
 
     w_r <- stats::rgeom(length(idx), prob = p_r) + 1L

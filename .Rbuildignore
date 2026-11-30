@@ -4,3 +4,5 @@
 ^\.positai$
 ^\.claude$
 ^dev-tests$
+^.*\.Rcheck$
+^.*\.tar\.gz$

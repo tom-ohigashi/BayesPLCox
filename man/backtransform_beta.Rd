@@ -34,7 +34,5 @@ If an intercept is present, it is additionally transformed as
 -
 \sum_j \bar{x}_j \beta_j.
 }
-If no intercept is present, only the scaling transformation is
-required because the covariates were not centered.
 }
 \keyword{internal}

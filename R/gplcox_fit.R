@@ -1,3 +1,94 @@
+# GPL-Cox optimizations for source-based, single-chain fitting.
+# PG shape is zeta (there is no delta parameter in GPL).
+# Normal PG approximation is used only above pg_normal_threshold.
+.rpg_normal_gplcox <- function(h, z) {
+  x <- abs(z)
+  pg_mean <- numeric(length(x))
+  pg_var <- numeric(length(x))
+  small <- x < 0.01
+
+  # Taylor expansions avoid cancellation near zero.
+  xs <- x[small]
+  pg_mean[small] <- 1 / 4 - xs^2 / 48 + xs^4 / 480
+  pg_var[small] <- 1 / 24 - xs^2 / 120 + 17 * xs^4 / 13440
+
+  # Negative exponentials avoid overflow for large absolute tilts.
+  xl <- x[!small]
+  q <- exp(-xl)
+  t <- tanh(xl / 2)
+  pg_mean[!small] <- t / (2 * xl)
+  pg_var[!small] <- (t - 2 * xl * q / (1 + q)^2) / xl / xl / xl / 2
+
+  rnorm(length(x), mean=h * pg_mean, sd=sqrt(h * pg_var))
+}
+
+# GPL-Cox PG random generator (version 0.5.0 candidate).
+# ``legacy`` is the 0.4.1 implementation and preserves its RNG call order.
+# ``hybrid`` uses pgdraw for small shapes, BayesLogit for intermediate shapes,
+# and the original moment-matched normal approximation for large shapes.
+.rpg_gplcox <- function(h, z, threshold=50,
+                        pg_sampler="hybrid", pg_rpg_threshold=13) {
+  if (length(h) != length(z)) stop("h and z must have the same length.")
+  if (anyNA(h) || anyNA(z) || any(!is.finite(h)) ||
+      any(!is.finite(z)) || any(h < 0)) {
+    stop("PG shape h must be finite and non-negative; tilt z must be finite.")
+  }
+  omega <- numeric(length(h))
+  large <- h > threshold
+  positive <- h > 0 & !large
+
+  if (pg_sampler == "legacy") {
+    # Preserve precisely the order of RNG calls in BayesPLCox 0.4.1.
+    if (any(large)) {
+      omega[large] <- .rpg_normal_gplcox(h[large], z[large])
+    }
+    if (any(positive)) {
+      omega[positive] <- pgdraw::pgdraw(b=h[positive], c=z[positive])
+    }
+    return(omega)
+  }
+
+  # Matching the order used in the validated 0.4.1 hybrid-B pilot.
+  use_pgdraw <- positive & h <= pg_rpg_threshold
+  use_rpg <- positive & h > pg_rpg_threshold
+  if (any(use_pgdraw)) {
+    omega[use_pgdraw] <- pgdraw::pgdraw(b=h[use_pgdraw], c=z[use_pgdraw])
+  }
+  if (any(use_rpg)) {
+    omega[use_rpg] <- BayesLogit::rpg(
+      num=sum(use_rpg), h=h[use_rpg], z=z[use_rpg]
+    )
+  }
+  if (any(large)) {
+    omega[large] <- .rpg_normal_gplcox(h[large], z[large])
+  }
+  omega
+}
+
+# Validate once per fitted model, not at every MCMC iteration.
+.validate_gpl_pg_controls <- function(pg_normal_threshold, pg_sampler,
+                                      pg_rpg_threshold) {
+  if (!is.numeric(pg_normal_threshold) || length(pg_normal_threshold) != 1L ||
+      is.na(pg_normal_threshold) || pg_normal_threshold < 0) {
+    stop("pg_normal_threshold must be a non-negative number (Inf allowed).")
+  }
+  if (!is.numeric(pg_rpg_threshold) || length(pg_rpg_threshold) != 1L ||
+      !is.finite(pg_rpg_threshold) || pg_rpg_threshold < 0) {
+    stop("pg_rpg_threshold must be a finite non-negative number.")
+  }
+  match.arg(pg_sampler, c("hybrid", "legacy"))
+}
+
+# Rows are pre-sorted in decreasing observed time. Event times remain ascending.
+.sample_Z_gplcox_fast <- function(eta, risk_end) {
+  # log(1 - plogis(eta)) computed without rounding plogis(eta) to one.
+  log1m_theta <- -pmax(eta, 0) - log1p(exp(-abs(eta)))
+  log_risk <- cumsum(log1m_theta)
+  prob <- -expm1(log_risk[risk_end])
+  prob <- pmin(pmax(prob, 1e-10), 1 - 1e-10)
+  1 + stats::rgeom(length(prob), prob=prob)
+}
+
 #' Fit the GPL-Cox model without frailty
 #'
 #' Internal fitting routine for the GPL-Cox model with fixed effects only.
@@ -10,7 +101,19 @@
 #' @param burn Number of burn-in iterations.
 #' @param thin Thinning interval.
 #' @param standardize Logical; standardize covariates except the intercept.
-#' @param verbose Logical; print progress messages?
+#' @param init Optional initial values for the MCMC sampler.
+#' @param pg_normal_threshold Shapes greater than this value use the
+#'   moment-matched Gaussian approximation. Default 100 for GPL-Cox; use
+#'   `Inf` to disable this Gaussian approximation.
+#' @param pg_sampler GPL-Cox PG generation method. `"hybrid"` (default)
+#'   uses pgdraw for small shapes, BayesLogit for intermediate shapes, and a
+#'   Gaussian approximation for shapes above `pg_normal_threshold`.
+#'   `"legacy"` reproduces the 0.4.1 generator selection and RNG call order
+#'   (pgdraw up to `pg_normal_threshold`, Gaussian approximation above).
+#' @param pg_rpg_threshold For `pg_sampler="hybrid"`, shapes up to and including
+#'   this value use pgdraw; larger positive shapes up to
+#'   `pg_normal_threshold` use BayesLogit. Default 13; finite non-negative.
+#' @param verbose Logical; display a progress bar (requires progress)?
 #'
 #' @return A list containing posterior samples and supporting information.
 #'
@@ -20,120 +123,115 @@ gplcox_fixed_fit <- function(formula, data,
                              n_iter = 4000, burn = 2000, thin = 1,
                              standardize = TRUE,
                              init = NULL,
-                             verbose = FALSE) {
+                             verbose = FALSE, pg_normal_threshold = 100,
+                             pg_sampler = "hybrid", pg_rpg_threshold = 13) {
+  pg_sampler <- .validate_gpl_pg_controls(
+    pg_normal_threshold, pg_sampler, pg_rpg_threshold
+  )
 
   mf <- model.frame(formula, data = data)
   Y <- model.response(mf)
-  if (!inherits(Y, "Surv")) stop("The response variable must be a Surv(time, status) object.")
+  if (!inherits(Y, "Surv")) {
+    stop("The response variable must be a Surv(time, status) object.")
+  }
   X <- model.matrix(formula, data = mf)
 
   std_info <- standardize_design(
     X = X,
     standardize = standardize
   )
-
   X <- std_info$X
-  has_intercept <- std_info$has_intercept
 
-  dat   <- build_gpl_from_surv(Y[,1], Y[,2], X)
-  X     <- dat$X
-  n     <- nrow(X)
-  p     <- ncol(X)
-  Rsets <- dat$R_sets
-  d     <- dat$d
+  # Compact cumulative GPL risk-set representation.  This avoids materializing
+  # the full R_sets/E_sets lists during fitting.
+  dat <- .build_gpl_cumulative_index(Y[, 1], Y[, 2], X)
+  X <- dat$X
+  n <- nrow(X)
+  p <- ncol(X)
+  d <- rev(dat$d)
+  reverse_rows <- rev(seq_len(n))
+  risk_end <- n - dat$risk_start + 1L
+  event_index_i <- rev(dat$event_index_i)
+  X <- X[reverse_rows, , drop=FALSE]
 
-  if (is.null(prior_mean)) b0 <- rep(0, p)
-  V0_inv <- as.matrix(Matrix::Diagonal(x = rep(1 / prior_var, p)))
+  b0 <- if (is.null(prior_mean)) rep(0, p) else as.numeric(prior_mean)
+  V0_inv <- diag(1 / prior_var, p)
 
-  # --- Initialization
+  # --- Initialization -------------------------------------------------------
   init <- validate_init(
     init = init,
     p = p,
     has_frailty = FALSE
   )
 
-  # Was beta supplied by the user?
   beta_supplied <- !is.null(init) && !is.null(init$beta)
-
-  # Initial beta on the original covariate scale
-  if (beta_supplied) {
-    beta_init_original <- as.numeric(init$beta)
+  beta_init_original <- if (beta_supplied) {
+    as.numeric(init$beta)
   } else {
-    beta_init_original <- rep(0, p)
+    rep(0, p)
   }
-
   names(beta_init_original) <- colnames(X)
 
-  # Transform to the internal scale used by MCMC
   beta_init_internal <- transform_initial_beta(
     beta = beta_init_original,
     standardization = std_info
   )
-
   names(beta_init_internal) <- colnames(X)
-
-  # Start the MCMC chain
   beta <- beta_init_internal
 
   initial_values <- list(
-    original = list(
-      beta = beta_init_original
-    ),
-    internal = list(
-      beta = beta_init_internal
-    ),
-    supplied = list(
-      beta = beta_supplied
-    )
+    original = list(beta = beta_init_original),
+    internal = list(beta = beta_init_internal),
+    supplied = list(beta = beta_supplied)
   )
 
-  # --- Storage
-  n_save <- floor((n_iter - burn)/thin)
-  beta_draws <- matrix(NA_real_, n_save, p)
+  # --- Storage --------------------------------------------------------------
+  n_save <- floor((n_iter - burn) / thin)
+  beta_draws <- matrix(NA_real_, nrow = n_save, ncol = p)
   colnames(beta_draws) <- colnames(X)
 
-  for (it in 1:n_iter) {
-    # -- Z | theta
-    eta   <- as.numeric(X %*% beta)
-    theta <- plogis(eta)
-    Z     <- sample_Z_geom(theta, Rsets)
-    zeta  <- accumulate_zeta_i(Z, Rsets, n)
+  # --- Gibbs sampler --------------------------------------------------------
+  if (verbose) {
+    pb <- progress::progress_bar$new(
+      format="GPL-Cox [:bar] :current/:total :percent | elapsed: :elapsed | ETA: :eta",
+      total=n_iter, clear=FALSE, show_after=0
+    )
+    pb$tick(0)
+    on.exit(if (!pb$finished) pb$terminate(), add=TRUE)
+  }
 
-    # Guard against NA/Inf in kappa
+  for (it in seq_len(n_iter)) {
+
+    # Z | theta: prefix sums on pre-sorted rows, then vectorized geometric draws.
+    eta <- as.numeric(X %*% beta)
+    Z <- .sample_Z_gplcox_fast(eta, risk_end)
+    cum_Z <- c(0, cumsum(Z))
+    zeta <- cum_Z[event_index_i + 1L]
+
     kappa <- d - 0.5 * zeta
-    kappa[!is.finite(kappa)] <- 0
+    if (any(!is.finite(kappa))) stop("Non-finite GPL latent counts.")
 
-    # -- omega | beta, Z (Polya-Gamma; skip if h=0)
-    # omega[] <- 0
-    omega <- numeric(n)
-    idx <- zeta > 0
-    if (any(idx)) {
-      pg <- BayesLogit::rpg(sum(idx), h = as.numeric(zeta[idx]), z = as.numeric(eta[idx]))
-      # Robustness: handle non-finite values
-      pg[!is.finite(pg)] <- 0
-      omega[idx] <- pg
-    }
+    # omega | beta, Z (Polya-Gamma; skip observations with zeta_i = 0).
+    omega <- .rpg_gplcox(
+      zeta, eta, threshold=pg_normal_threshold,
+      pg_sampler=pg_sampler, pg_rpg_threshold=pg_rpg_threshold
+    )
 
-    # -- beta | omega, Z (Gaussian: Symmetrization)
-    Omega   <- Matrix::Diagonal(x = omega)
-    XtOmega <- t(X) %*% Omega
-    A       <- XtOmega %*% X + V0_inv
-    A <- as.matrix(A)
-    # Symmetrize to remove numerical asymmetry
+    # beta | omega, Z.  Compute X' Omega X directly without constructing the
+    # n x n diagonal Omega matrix.
+    A <- crossprod(X, omega * X) + V0_inv
     A <- 0.5 * (A + t(A))
+    b <- as.numeric(crossprod(X, kappa) + V0_inv %*% b0)
 
-    b <- t(X) %*% kappa + V0_inv %*% b0
-
+    # Sample from the precision Cholesky factor without forming an inverse.
     cholA <- chol(A)
-    V_post <- chol2inv(cholA)
-    m_post <- V_post %*% b
+    beta <- as.numeric(backsolve(
+      cholA, rnorm(p) + backsolve(cholA, b, transpose=TRUE)
+    ))
 
-    beta   <- as.numeric(MASS::mvrnorm(1, mu = as.numeric(m_post), Sigma = V_post))
+    if (verbose) pb$tick()
 
-    if (verbose && (round(10*it/n_iter)==(10*it/n_iter))) {
-      message(sprintf("MCMC %3d%% completed", round(100 * it / n_iter)))
-    }
-    if (it > burn && ((it - burn) %% thin == 0)) {
+    if (it > burn && ((it - burn) %% thin == 0L)) {
       beta_draws[(it - burn) / thin, ] <- beta
     }
   }
@@ -143,22 +241,26 @@ gplcox_fixed_fit <- function(formula, data,
     standardization = std_info
   )
 
-  return(list(
-    beta         = beta_draws,
-    u            = NULL,
-    sigma2       = NULL,
-    colnames     = colnames(X),
+  list(
+    beta = beta_draws,
+    u = NULL,
+    sigma2 = NULL,
+    colnames = colnames(X),
     group_levels = NULL,
-    time         = dat$time,
-    status       = dat$status,
-    X            = dat$X,
-    ord          = dat$ord,
-    R_sets       = dat$R_sets,
-    E_sets       = dat$E_sets,
-    d_obs        = sapply(dat$E_sets, length),
+    time = dat$time,
+    status = dat$status,
+    X = dat$X,
+    ord = dat$ord,
+    event_times = dat$event_times,
+    risk_start = dat$risk_start,
+    event_index_i = dat$event_index_i,
+    d_obs = dat$event_counts,
     group_id_ord = NULL,
+    pg_normal_threshold = pg_normal_threshold,
+    pg_sampler = pg_sampler,
+    pg_rpg_threshold = pg_rpg_threshold,
     initial_values = initial_values
-  ))
+  )
 }
 
 #' Fit the GPL-Cox model with frailty
@@ -177,48 +279,62 @@ gplcox_frailty_fit <- function(formula, data,
                                n_iter = 4000, burn = 2000, thin = 1,
                                standardize = TRUE,
                                init = NULL,
-                               verbose = FALSE) {
+                               verbose = FALSE, pg_normal_threshold = 100,
+                             pg_sampler = "hybrid", pg_rpg_threshold = 13) {
+  pg_sampler <- .validate_gpl_pg_controls(
+    pg_normal_threshold, pg_sampler, pg_rpg_threshold
+  )
 
-  # --- 1. Parse Formula and Extract Data ---
+  # --- 1. Parse formula and extract data ------------------------------------
   fb <- lme4::findbars(formula)
-  if (length(fb) == 0) stop("No random effects found in formula.")
+  if (length(fb) == 0) {
+    stop("No random effects found in formula.")
+  }
 
   fixed_formula <- lme4::nobars(formula)
   mf <- model.frame(fixed_formula, data)
-  Y  <- model.response(mf)
-  if (!inherits(Y, "Surv")) stop("The response variable must be a Surv(time, status) object.")
-  X  <- model.matrix(fixed_formula, data)
+  Y <- model.response(mf)
+  if (!inherits(Y, "Surv")) {
+    stop("The response variable must be a Surv(time, status) object.")
+  }
+  X <- model.matrix(fixed_formula, data)
 
   std_info <- standardize_design(
     X = X,
     standardize = standardize
   )
-
   X <- std_info$X
-  has_intercept <- std_info$has_intercept
 
-  # Extract Grouping Factor
+  # Shared-frailty grouping factor.
   group_var <- as.character(fb[[1]][[3]])
   group_factor <- as.factor(data[[group_var]])
   group_levels <- levels(group_factor)
   group_id <- as.integer(group_factor)
   n_groups <- length(group_levels)
-  group_list <- split(seq_len(nrow(data)), group_id)
 
-  # Build GPL Risk Set Data
-  dat <- build_gpl_from_surv(Y[,1], Y[,2], X)
+  if (anyNA(group_id)) {
+    stop("Missing values are not allowed in the frailty grouping variable.")
+  }
+
+  # Compact cumulative GPL risk-set representation.
+  dat <- .build_gpl_cumulative_index(Y[, 1], Y[, 2], X)
   X_ord <- dat$X
-  n <- nrow(X_ord); p <- ncol(X_ord)
-  Rsets <- dat$R_sets
-  d     <- dat$d
+  n <- nrow(X_ord)
+  p <- ncol(X_ord)
+  d <- rev(dat$d)
+  reverse_rows <- rev(seq_len(n))
+  risk_end <- n - dat$risk_start + 1L
+  event_index_i <- rev(dat$event_index_i)
   group_id_ord <- group_id[dat$ord]
-  group_list_ord <- split(seq_len(length(group_id_ord)), group_id_ord)
+  X_ord <- X_ord[reverse_rows, , drop=FALSE]
+  group_id_work <- group_id_ord[reverse_rows]
+  present_groups <- unique(group_id_work)
+  group_stats <- matrix(0, nrow=n_groups, ncol=p + 2L)
 
-  # --- 2. Setup Priors  ---
-  b0 <- if(is.null(prior_mean)) rep(0, p) else prior_mean
-  V0_inv <- as.matrix(Matrix::Diagonal(x = rep(1 / prior_var, p)))
+  # --- 2. Priors and initialization ----------------------------------------
+  b0 <- if (is.null(prior_mean)) rep(0, p) else as.numeric(prior_mean)
+  V0_inv <- diag(1 / prior_var, p)
 
-  # --- Initialization ---
   init <- validate_init(
     init = init,
     p = p,
@@ -226,20 +342,14 @@ gplcox_frailty_fit <- function(formula, data,
     n_groups = n_groups
   )
 
-  beta_supplied <-
-    !is.null(init) && !is.null(init$beta)
+  beta_supplied <- !is.null(init) && !is.null(init$beta)
+  frailty_supplied <- !is.null(init) && !is.null(init$frailty)
+  frailty_var_supplied <- !is.null(init) && !is.null(init$frailty_var)
 
-  frailty_supplied <-
-    !is.null(init) && !is.null(init$frailty)
-
-  frailty_var_supplied <-
-    !is.null(init) && !is.null(init$frailty_var)
-
-  # beta
-  if (beta_supplied) {
-    beta_init_original <- as.numeric(init$beta)
+  beta_init_original <- if (beta_supplied) {
+    as.numeric(init$beta)
   } else {
-    beta_init_original <- rep(0, p)
+    rep(0, p)
   }
   names(beta_init_original) <- colnames(X)
 
@@ -249,19 +359,17 @@ gplcox_frailty_fit <- function(formula, data,
   )
   names(beta_init_internal) <- colnames(X)
 
-  # frailty
-  if (frailty_supplied) {
-    u_init <- as.numeric(init$frailty)
+  u_init <- if (frailty_supplied) {
+    as.numeric(init$frailty)
   } else {
-    u_init <- rep(0, n_groups)
+    rep(0, n_groups)
   }
   names(u_init) <- group_levels
 
-  # frailty variance
-  if (frailty_var_supplied) {
-    sigma2_init <- as.numeric(init$frailty_var)
+  sigma2_init <- if (frailty_var_supplied) {
+    as.numeric(init$frailty_var)
   } else {
-    sigma2_init <- 1.0
+    1.0
   }
 
   beta <- beta_init_internal
@@ -286,7 +394,7 @@ gplcox_frailty_fit <- function(formula, data,
     )
   )
 
-  # Storage
+  # Storage.
   n_save <- floor((n_iter - burn) / thin)
   beta_draws <- matrix(0, nrow = n_save, ncol = p)
   u_draws <- matrix(0, nrow = n_save, ncol = n_groups)
@@ -294,73 +402,89 @@ gplcox_frailty_fit <- function(formula, data,
   colnames(beta_draws) <- colnames(X_ord)
   colnames(u_draws) <- group_levels
 
-  # --- 3. Gibbs Sampler ---
-  for (it in 1:n_iter) {
+  # --- 3. Gibbs sampler -----------------------------------------------------
+  if (verbose) {
+    pb <- progress::progress_bar$new(
+      format="GPL-Cox [:bar] :current/:total :percent | elapsed: :elapsed | ETA: :eta",
+      total=n_iter, clear=FALSE, show_after=0
+    )
+    pb$tick(0)
+    on.exit(if (!pb$finished) pb$terminate(), add=TRUE)
+  }
 
-    # -- Step A: Update theta and sample Z (Geometric)
-    # eta includes frailty: eta = Xb + u_g
-    eta <- as.numeric(X_ord %*% beta) + u[group_id_ord]
-    theta <- plogis(eta)
-    Z     <- sample_Z_geom(theta, Rsets)
-    zeta  <- accumulate_zeta_i(Z, Rsets, n)
+  for (it in seq_len(n_iter)) {
+
+    # -- Step A: GPL geometric augmentation ---------------------------------
+    eta <- as.numeric(X_ord %*% beta) + u[group_id_work]
+    Z <- .sample_Z_gplcox_fast(eta, risk_end)
+    cum_Z <- c(0, cumsum(Z))
+    zeta <- cum_Z[event_index_i + 1L]
     kappa <- d - 0.5 * zeta
+    if (any(!is.finite(kappa))) stop("Non-finite GPL latent counts.")
 
-    # -- Step B: Update Polya-Gamma omega_i
-    omega <- numeric(n)
-    idx <- zeta > 0
-    if (any(idx)) {
-      pg <- BayesLogit::rpg(sum(idx), h = as.numeric(zeta[idx]), z = as.numeric(eta[idx]))
-      pg[!is.finite(pg)] <- 0
-      omega[idx] <- pg
-    }
-
-    # -- B: Construct joint precision matrix for (beta, u) --
-    A_fixed <- as.matrix(t(X_ord) %*% (omega * X_ord) + V0_inv)
-
-    # Lower-right: random effects precision (Diagonal matrix)
-    A_rand_diag <- sapply(group_list_ord, function(idx) sum(omega[idx])) + (1 / sigma2)
-
-    # Off-diagonal: cross-precision between fixed effects and frailties
-    A_off <- matrix(0, nrow = p, ncol = n_groups)
-    for (j in seq_len(n_groups)) {
-      idx_j <- group_list_ord[[j]]
-      if (length(idx_j) > 0) {
-        A_off[, j] <- colSums(omega[idx_j] * X_ord[idx_j, , drop = FALSE])
-      }
-    }
-
-    A_joint <- Matrix::rbind2(
-      Matrix::cbind2(A_fixed, A_off),
-      Matrix::cbind2(t(A_off), Matrix::Diagonal(x = A_rand_diag))
+    # -- Step B: Polya-Gamma augmentation -----------------------------------
+    omega <- .rpg_gplcox(
+      zeta, eta, threshold=pg_normal_threshold,
+      pg_sampler=pg_sampler, pg_rpg_threshold=pg_rpg_threshold
     )
 
-    # -- C: Construct Joint RHS Vector b --
-    b_fixed <- as.numeric(t(X_ord) %*% kappa + V0_inv %*% b0)
-    b_rand  <- sapply(group_list_ord, function(idx) sum(kappa[idx]))
-    b_joint <- c(b_fixed, b_rand)
+    # -- Step C: Exact Gaussian block update via Schur complement ------------
+    # Joint precision A = [B C; C' D].  For iid shared frailties, D is
+    # diagonal, so the same joint Gaussian can be sampled using the Schur
+    # complement without factorizing the full (p + G) matrix.
+    WX <- omega * X_ord
+    group_stats[present_groups, ] <- rowsum(
+      cbind(omega, WX, kappa), group=group_id_work, reorder=FALSE
+    )
+    B <- crossprod(X_ord, WX) + V0_inv
+    B <- 0.5 * (B + t(B))
+    D_diag <- group_stats[, 1L] + 1 / sigma2
+    C <- t(group_stats[, 1L + seq_len(p), drop=FALSE])
+    b_beta <- as.numeric(crossprod(X_ord, kappa) + V0_inv %*% b0)
+    b_u <- group_stats[, p + 2L]
 
-    # -- D: Joint Sampling --
-    cholA <- Matrix::chol(A_joint)
-    alpha <- Matrix::solve(cholA, rnorm(p + n_groups) + Matrix::solve(Matrix::t(cholA), b_joint, system = "L"), system = "Lt")
+    D_inv <- 1 / D_diag
+    C_Dinv <- C * rep(D_inv, each=p)
+    S <- B - tcrossprod(C_Dinv, C)
+    S <- 0.5 * (S + t(S))
+    rhs_beta <- b_beta - as.numeric(C_Dinv %*% b_u)
 
-    beta <- as.numeric(alpha[1:p])
-    u    <- as.numeric(alpha[(p+1):(p + n_groups)])
+    cholS <- chol(S)
+    mean_beta <- backsolve(
+      cholS,
+      forwardsolve(t(cholS), rhs_beta)
+    )
+    beta <- as.numeric(
+      mean_beta + backsolve(cholS, stats::rnorm(p))
+    )
 
-    # -- Step E: Update sigma2 (Inverse-Gamma)
-    shape_post <- a_sig + (n_groups / 2)
-    rate_post  <- b_sig + (sum(u^2) / 2)
-    sigma2     <- 1 / rgamma(1, shape = shape_post, rate = rate_post)
+    # Conditional on beta, iid frailties are independent univariate normals.
+    mean_u <- D_inv * (
+      b_u - as.numeric(crossprod(C, beta))
+    )
+    u <- stats::rnorm(
+      n_groups,
+      mean = mean_u,
+      sd = sqrt(D_inv)
+    )
 
-    # --- Progress and Storage ---
-    if (verbose && (round(10*it/n_iter) == (10*it/n_iter))) {
-      message(sprintf("MCMC %3d%% completed", round(100 * it / n_iter)))
-    }
+    # -- Step D: Frailty variance -------------------------------------------
+    shape_post <- a_sig + n_groups / 2
+    rate_post <- b_sig + sum(u^2) / 2
+    sigma2 <- 1 / stats::rgamma(
+      1,
+      shape = shape_post,
+      rate = rate_post
+    )
 
-    if (it > burn && ((it - burn) %% thin == 0)) {
+    # -- Step E: Storage -----------------------------------------------------
+    if (verbose) pb$tick()
+
+    if (it > burn && ((it - burn) %% thin == 0L)) {
       idx_save <- (it - burn) / thin
-      beta_draws[idx_save, ]   <- beta
-      u_draws[idx_save, ]      <- u
-      sigma2_draws[idx_save]   <- sigma2
+      beta_draws[idx_save, ] <- beta
+      u_draws[idx_save, ] <- u
+      sigma2_draws[idx_save] <- sigma2
     }
   }
 
@@ -369,22 +493,26 @@ gplcox_frailty_fit <- function(formula, data,
     standardization = std_info
   )
 
-  return(list(
-    beta         = beta_draws,
-    u            = u_draws,
-    sigma2       = sigma2_draws,
-    colnames     = colnames(X_ord),
+  list(
+    beta = beta_draws,
+    u = u_draws,
+    sigma2 = sigma2_draws,
+    colnames = colnames(X_ord),
     group_levels = group_levels,
-    time         = dat$time,
-    status       = dat$status,
-    X            = dat$X,
-    ord          = dat$ord,
-    R_sets       = dat$R_sets,
-    E_sets       = dat$E_sets,
-    d_obs        = sapply(dat$E_sets, length),
+    time = dat$time,
+    status = dat$status,
+    X = dat$X,
+    ord = dat$ord,
+    event_times = dat$event_times,
+    risk_start = dat$risk_start,
+    event_index_i = dat$event_index_i,
+    d_obs = dat$event_counts,
     group_id_ord = group_id_ord,
+    pg_normal_threshold = pg_normal_threshold,
+    pg_sampler = pg_sampler,
+    pg_rpg_threshold = pg_rpg_threshold,
     initial_values = initial_values
-  ))
+  )
 }
 
 #' Fit a Bayesian Cox model via the GPL-Cox likelihood
@@ -410,7 +538,18 @@ gplcox_frailty_fit <- function(formula, data,
 #' @param seed Optional random seed for reproducible MCMC sampling.
 #' @param parallel Logical; whether multiple chains should be run in parallel.
 #' @param cores Number of CPU cores used when \code{parallel = TRUE}.
-#' @param verbose Logical; print progress messages?
+#' @param pg_normal_threshold Shapes greater than this value use the
+#'   moment-matched Gaussian approximation. Default 100 for GPL-Cox; use
+#'   `Inf` to disable this Gaussian approximation.
+#' @param pg_sampler GPL-Cox PG generation method. `"hybrid"` (default)
+#'   uses pgdraw for small shapes, BayesLogit for intermediate shapes, and a
+#'   Gaussian approximation for shapes above `pg_normal_threshold`.
+#'   `"legacy"` reproduces the 0.4.1 generator selection and RNG call order
+#'   (pgdraw up to `pg_normal_threshold`, Gaussian approximation above).
+#' @param pg_rpg_threshold For `pg_sampler="hybrid"`, shapes up to and including
+#'   this value use pgdraw; larger positive shapes up to
+#'   `pg_normal_threshold` use BayesLogit. Default 13; finite non-negative.
+#' @param verbose Logical; display a progress bar (requires progress)?
 #'
 #' @return An object of class `"gplcox"`.
 #'
@@ -435,7 +574,11 @@ gplcox <- function(formula, data,
                    seed = NULL,
                    parallel = FALSE,
                    cores = 1L,
-                   verbose = FALSE) {
+                   verbose = FALSE, pg_normal_threshold = 100,
+                   pg_sampler = "hybrid", pg_rpg_threshold = 13) {
+  pg_sampler <- .validate_gpl_pg_controls(
+    pg_normal_threshold, pg_sampler, pg_rpg_threshold
+  )
   has_frailty <- any(grepl("\\|", format(formula)))
 
   if (has_frailty) {
@@ -452,7 +595,10 @@ gplcox <- function(formula, data,
       burn = burn,
       thin = thin,
       standardize = standardize,
-      verbose = verbose
+      verbose = verbose,
+      pg_normal_threshold = pg_normal_threshold,
+      pg_sampler = pg_sampler,
+      pg_rpg_threshold = pg_rpg_threshold
     )
   } else {
     fit_fun <- "gplcox_fixed_fit"
@@ -466,7 +612,10 @@ gplcox <- function(formula, data,
       burn = burn,
       thin = thin,
       standardize = standardize,
-      verbose = verbose
+      verbose = verbose,
+      pg_normal_threshold = pg_normal_threshold,
+      pg_sampler = pg_sampler,
+      pg_rpg_threshold = pg_rpg_threshold
     )
   }
 
@@ -496,6 +645,9 @@ gplcox <- function(formula, data,
   res$burn <- burn
   res$thin <- thin
   res$standardize <- standardize
+  res$pg_normal_threshold <- pg_normal_threshold
+  res$pg_sampler <- pg_sampler
+  res$pg_rpg_threshold <- pg_rpg_threshold
 
   class(res) <- c("gplcox", "bayescoxrank")
 

@@ -25,13 +25,20 @@ BayesPLCox provides:
 - user-specified initial values;
 - reproducible serial or parallel chain execution;
 - rank-normalized R-hat, bulk ESS, tail ESS, and MCSE diagnostics;
-- chain-specific trace plots.
+- chain-specific trace plots;
+- efficient cumulative risk-set calculations;
+- block Gaussian sampling for shared-frailty models;
+- optional Metropolis-Hastings correction for PL-Cox;
+- configurable Polya-Gamma sampling and normal approximation.
 
 ## Installation
 
 ```r
 # install.packages("remotes")
 remotes::install_github("tom-ohigashi/BayesPLCox")
+
+# Install a specific release for reproducibility
+remotes::install_github("tom-ohigashi/BayesPLCox@v0.5.0")
 ```
 
 ## PL-Cox
@@ -69,6 +76,24 @@ fit_int <- plcox(
 The `intercept` argument takes precedence over the intercept specification
 in the formula.
 
+### Approximation and correction settings
+
+By default, PL-Cox uses:
+
+- `delta = 100`;
+- `intercept = FALSE`;
+- `mh_adjust = FALSE`;
+- `pg_normal_threshold = 50`.
+
+The finite-`delta` negative-binomial approximation can be corrected
+by enabling the optional Metropolis-Hastings adjustment
+(`mh_adjust = TRUE`).
+
+The normal approximation for Polya-Gamma random variables can be
+disabled by setting `pg_normal_threshold = Inf`.
+The Metropolis-Hastings adjustment does not correct the
+Polya-Gamma normal approximation.
+
 ## GPL-Cox
 
 A GPL-Cox model can be fitted using `gplcox()`.
@@ -85,6 +110,42 @@ fit_gpl <- gplcox(
 Unlike `plcox()`, intercept handling in `gplcox()` follows the model
 formula. The GPL-Cox intercept is retained because it is a model parameter
 of the generalized Plackett–Luce likelihood.
+
+### Polya-Gamma sampling in GPL-Cox
+
+Since version 0.5.0, GPL-Cox uses a hybrid Polya-Gamma
+sampler by default (`pg_sampler = "hybrid"`).
+
+The default settings are:
+
+- `pg_rpg_threshold = 13`;
+- `pg_normal_threshold = 100`.
+
+The hybrid sampler uses `pgdraw::pgdraw()` for small
+positive shape parameters, `BayesLogit::rpg()` for
+intermediate shapes, and a moment-matched normal
+approximation for large shapes.
+
+```r
+fit_gpl <- gplcox(
+  Surv(time, status) ~ x1 + x2,
+  data = dat,
+  pg_sampler = "hybrid",
+  pg_rpg_threshold = 13,
+  pg_normal_threshold = 100,
+  chains = 4,
+  seed = 123
+)
+```
+
+Use `pg_sampler = "legacy"` to recover the PG-generation
+scheme used in version 0.4.1.
+
+Setting `pg_normal_threshold = Inf` disables the normal
+approximation in either sampling scheme.
+
+For reproducibility, explicitly specify numerical settings
+rather than relying on package defaults.
 
 ## MCMC diagnostics
 

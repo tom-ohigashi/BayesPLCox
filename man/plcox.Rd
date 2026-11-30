@@ -22,7 +22,9 @@ plcox(
   parallel = FALSE,
   cores = 1L,
   verbose = FALSE,
-  intercept = FALSE
+  intercept = FALSE,
+  mh_adjust = FALSE,
+  pg_normal_threshold = 50
 )
 }
 \arguments{
@@ -46,7 +48,8 @@ The default is 100.}
 
 \item{thin}{Thinning interval.}
 
-\item{standardize}{Logical; standardize covariates except the intercept.}
+\item{standardize}{Logical; whether to center and scale non-intercept
+covariates before fitting. The default is \code{TRUE}.}
 
 \item{init}{Initial values for the MCMC sampler. For multiple chains,
 a list of chain-specific initial-value lists may be supplied.}
@@ -59,11 +62,20 @@ a list of chain-specific initial-value lists may be supplied.}
 
 \item{cores}{Number of CPU cores used when \code{parallel = TRUE}.}
 
-\item{verbose}{Logical; print progress messages?}
+\item{verbose}{Logical; display a progress bar (requires progress)?}
 
 \item{intercept}{Logical; whether to include an intercept in the PL-Cox
 working model. The default is \code{FALSE}. This argument overrides the
 intercept specification in \code{formula}.}
+
+\item{mh_adjust}{Logical; correct the finite-delta approximation by MH?
+Gaussian PG approximation error is not corrected.
+The default is \code{FALSE}.}
+
+\item{pg_normal_threshold}{Use the moment-matched Gaussian approximation
+when the PG shape parameter is strictly greater than this threshold.
+Set to \code{Inf} to use \code{pgdraw::pgdraw()} for all PG draws.
+The default is 50.}
 }
 \value{
 An object of class \code{"plcox"}.
@@ -79,8 +91,17 @@ likelihood does not identify an intercept. Setting \code{intercept = TRUE}
 is retained for sensitivity analyses of the finite-\code{delta}
 approximation.
 
+PG shapes larger than \code{pg_normal_threshold} are generated using a
+moment-matched Gaussian approximation. Otherwise,
+\code{pgdraw::pgdraw()} is used. This threshold is separate from
+\code{delta}, which controls the negative-binomial approximation.
+The Gaussian approximation is not corrected by \code{mh_adjust}.
+
 The default value \code{delta = 100} is intended to provide stable
 regression inference while avoiding unnecessary computational cost.
+
+When \code{standardize = TRUE}, non-intercept covariates are centered
+and scaled regardless of whether an intercept is included.
 }
 \examples{
 \dontrun{

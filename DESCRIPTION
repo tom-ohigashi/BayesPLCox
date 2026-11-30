@@ -1,6 +1,6 @@
 Package: BayesPLCox
 Title: Bayesian Inference for Cox Models via PL and GPL Likelihoods
-Version: 0.2.0
+Version: 0.5.0
 Authors@R: c(
     person(
       "Tomohiro", "Ohigashi",
@@ -19,21 +19,11 @@ Description: Bayesian inference for Cox regression models based on
     chain execution, convergence diagnostics, and chain-specific trace plots.
 License: MIT + file LICENSE
 Encoding: UTF-8
-LazyData: true
 Roxygen: list(markdown = TRUE)
-Imports:
-    survival,
-    BayesLogit,
-    Matrix,
-    MASS,
-    lme4,
-    rlang,
-    posterior
-Suggests:
-    ggplot2,
-    bayesplot,
-    patchwork,
-    coda,
-    testthat (>= 3.0.0)
+Imports: survival, pgdraw, BayesLogit, progress, Matrix, lme4, rlang, posterior
+Suggests: ggplot2, bayesplot, patchwork, coda, testthat (>= 3.0.0)
 RoxygenNote: 7.3.3
 Config/testthat/edition: 3
+NeedsCompilation: no
+Author: Tomohiro Ohigashi [aut, cre]
+Maintainer: Tomohiro Ohigashi <ohigashi@rs.tus.ac.jp>

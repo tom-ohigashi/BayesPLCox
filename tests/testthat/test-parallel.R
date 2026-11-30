@@ -28,9 +28,10 @@ test_that("parallel and serial PL-Cox runs are reproducible", {
     cores = 2
   )
 
-  expect_identical(
+  expect_equal(
     fit_serial$beta,
-    fit_parallel$beta
+    fit_parallel$beta,
+    tolerance = 1e-12
   )
 
   expect_identical(

@@ -20,3 +20,35 @@ test_that("plcox uses delta = 100 and excludes the intercept by default", {
     "(Intercept)" %in% colnames(fit$beta)
   )
 })
+
+test_that("PL-Cox 0.4.1 defaults are correct", {
+
+  expect_identical(
+    formals(plcox)$mh_adjust, FALSE
+  )
+
+  expect_identical(
+    formals(plcox)$pg_normal_threshold, 50
+  )
+
+  expect_identical(
+    formals(plcox)$intercept, FALSE
+  )
+
+  expect_equal(
+    formals(plcox)$delta, 100
+  )
+
+  ns <- asNamespace("BayesPLCox")
+
+  expect_identical(
+    formals(get("plcox_fixed_fit", ns))$mh_adjust,
+    FALSE
+  )
+
+  expect_identical(
+    formals(get("plcox_frailty_fit", ns))$mh_adjust,
+    FALSE
+  )
+
+})

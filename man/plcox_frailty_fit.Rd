@@ -17,7 +17,9 @@ plcox_frailty_fit(
   thin = 1,
   standardize = TRUE,
   init = NULL,
-  verbose = FALSE
+  verbose = FALSE,
+  mh_adjust = FALSE,
+  pg_normal_threshold = 50
 )
 }
 \arguments{
@@ -41,7 +43,18 @@ plcox_frailty_fit(
 
 \item{standardize}{Logical; standardize covariates except the intercept.}
 
-\item{verbose}{Logical; print progress messages?}
+\item{init}{Optional initial values for the MCMC sampler.}
+
+\item{verbose}{Logical; display a progress bar (requires progress)?}
+
+\item{mh_adjust}{Logical; correct the finite-delta approximation by MH?
+Gaussian PG approximation error is not corrected.
+The default is \code{FALSE}.}
+
+\item{pg_normal_threshold}{Use the moment-matched Gaussian approximation
+when the PG shape parameter is strictly greater than this threshold.
+Set to \code{Inf} to use \code{pgdraw::pgdraw()} for all PG draws.
+The default is 50.}
 }
 \value{
 A list containing posterior samples and supporting information.
