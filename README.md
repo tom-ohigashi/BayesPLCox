@@ -11,9 +11,10 @@ Bayesian inference for Cox proportional hazards models via rank-ordered likeliho
 This package accompanies:
 
 > Ohigashi, T., Orihara, S., and Sugasawa, S. (2026).  
-> *Bayesian Inference in the Cox Model via Rank-Ordered Likelihood.*  
+> *Efficient Bayesian Inference in the Cox Model via Rank-Ordered Likelihood.*  
 > arXiv:2604.06034.  
-> [arXiv preprint](https://arxiv.org/abs/2604.06034)
+> [arXiv preprint](https://arxiv.org/abs/2604.06034)  
+> [DOI: 10.48550/arXiv.2604.06034](https://doi.org/10.48550/arXiv.2604.06034)
 
 ## Key features
 
